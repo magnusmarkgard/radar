@@ -9,6 +9,7 @@ import {
   Crosshair,
   LoaderCircle,
   MapPin,
+  Radar,
   Sparkles,
   Wind,
   Zap,
@@ -47,6 +48,15 @@ function classifyRisk(cape = 0, lightningPotential = 0) {
   return { label: "Minimal", score };
 }
 
+function classifyRainRisk(precipitation = 0, probability = 0) {
+  const score = Math.max(probability, Math.min(precipitation * 28, 100));
+
+  if (score >= 70) return { label: "Hög", score };
+  if (score >= 40) return { label: "Måttlig", score };
+  if (score >= 15) return { label: "Låg", score };
+  return { label: "Minimal", score };
+}
+
 async function fetchRadarFrames() {
   const response = await fetch("https://api.rainviewer.com/public/weather-maps.json");
   if (!response.ok) throw new Error("Kunde inte hämta radar");
@@ -55,28 +65,33 @@ async function fetchRadarFrames() {
   return { host: data.host, frames };
 }
 
-async function fetchThunderRisk() {
+async function fetchForecastRisks() {
   const latitude = THUNDER_GRID.map((point) => point.lat).join(",");
   const longitude = THUNDER_GRID.map((point) => point.lon).join(",");
   const params = new URLSearchParams({
     latitude,
     longitude,
-    minutely_15: "lightning_potential,cape",
-    forecast_minutely_15: "8",
+    hourly: "precipitation,precipitation_probability,cape,wind_gusts_10m",
+    forecast_hours: "8",
     timezone: "Europe/Stockholm",
   });
 
   const response = await fetch(`https://api.open-meteo.com/v1/forecast?${params}`);
-  if (!response.ok) throw new Error("Kunde inte hämta åskrisk");
+  if (!response.ok) throw new Error("Kunde inte hämta prognosrisk");
   const payload = await response.json();
   const results = Array.isArray(payload) ? payload : [payload];
 
-  return results.map((item, index) => {
-    const capeValues = item.minutely_15?.cape ?? [];
-    const lpiValues = item.minutely_15?.lightning_potential ?? [];
+  const features = results.map((item, index) => {
+    const precipitationValues = item.hourly?.precipitation ?? [];
+    const probabilityValues = item.hourly?.precipitation_probability ?? [];
+    const capeValues = item.hourly?.cape ?? [];
+    const gustValues = item.hourly?.wind_gusts_10m ?? [];
+    const precipitation = Math.max(0, ...precipitationValues.filter(Number.isFinite));
+    const precipitationProbability = Math.max(0, ...probabilityValues.filter(Number.isFinite));
     const cape = Math.max(0, ...capeValues.filter(Number.isFinite));
-    const lightningPotential = Math.max(0, ...lpiValues.filter(Number.isFinite));
-    const risk = classifyRisk(cape, lightningPotential);
+    const windGust = Math.max(0, ...gustValues.filter(Number.isFinite));
+    const thunderRisk = classifyRisk(cape);
+    const rainRisk = classifyRainRisk(precipitation, precipitationProbability);
     const point = THUNDER_GRID[index];
 
     return {
@@ -85,13 +100,35 @@ async function fetchThunderRisk() {
       properties: {
         name: point.name,
         cape: Math.round(cape),
-        lightningPotential: Number(lightningPotential.toFixed(1)),
-        risk: risk.label,
-        score: Math.round(risk.score),
-        heat: Math.min(Math.max(risk.score / 100, 0), 1),
+        precipitation: Number(precipitation.toFixed(1)),
+        precipitationProbability: Math.round(precipitationProbability),
+        windGust: Math.round(windGust),
+        rainRisk: rainRisk.label,
+        rainScore: Math.round(rainRisk.score),
+        thunderRisk: thunderRisk.label,
+        thunderScore: Math.round(thunderRisk.score),
       },
     };
   });
+
+  return {
+    rain: features.map((feature) => ({
+      ...feature,
+      properties: {
+        ...feature.properties,
+        score: feature.properties.rainScore,
+        risk: feature.properties.rainRisk,
+      },
+    })),
+    thunder: features.map((feature) => ({
+      ...feature,
+      properties: {
+        ...feature.properties,
+        score: feature.properties.thunderScore,
+        risk: feature.properties.thunderRisk,
+      },
+    })),
+  };
 }
 
 async function fetchSmhiWarnings() {
@@ -145,9 +182,14 @@ function App() {
   const mapContainerRef = useRef(null);
   const [status, setStatus] = useState("Laddar karta");
   const [radar, setRadar] = useState({ host: "", frames: [], index: 0 });
-  const [layers, setLayers] = useState({ radar: true, thunder: true, warnings: true });
+  const [layers, setLayers] = useState({ radar: false, rain: true, thunder: true, warnings: true });
   const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [updatedAt, setUpdatedAt] = useState(null);
+  const [summary, setSummary] = useState({
+    warnings: 0,
+    rainScore: 0,
+    thunderScore: 0,
+  });
 
   const activeFrame = radar.frames[radar.index];
   const activeRadarUrl = useMemo(() => {
@@ -187,9 +229,9 @@ function App() {
     async function loadData() {
       try {
         setStatus("Hämtar väderdata");
-        const [radarData, riskFeatures, warningFeatures] = await Promise.all([
+        const [radarData, forecastRisks, warningFeatures] = await Promise.all([
           fetchRadarFrames(),
-          fetchThunderRisk(),
+          fetchForecastRisks(),
           fetchSmhiWarnings(),
         ]);
 
@@ -202,21 +244,60 @@ function App() {
         });
 
         const map = mapRef.current;
-        const riskCollection = {
+        const rainCollection = {
           type: "FeatureCollection",
-          features: riskFeatures,
+          features: forecastRisks.rain,
+        };
+        const thunderCollection = {
+          type: "FeatureCollection",
+          features: forecastRisks.thunder,
         };
         const warningCollection = {
           type: "FeatureCollection",
           features: warningFeatures,
         };
 
+        if (map?.getSource("rain-risk")) {
+          map.getSource("rain-risk").setData(rainCollection);
+        } else if (map?.isStyleLoaded()) {
+          map.addSource("rain-risk", {
+            type: "geojson",
+            data: rainCollection,
+          });
+          map.addLayer({
+            id: "rain-risk-heat",
+            type: "heatmap",
+            source: "rain-risk",
+            paint: {
+              "heatmap-weight": ["interpolate", ["linear"], ["get", "score"], 0, 0, 25, 0.18, 60, 0.68, 100, 1],
+              "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 3, 0.45, 7, 1.05, 10, 1.6],
+              "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 3, 30, 5, 54, 8, 82, 11, 112],
+              "heatmap-opacity": ["interpolate", ["linear"], ["zoom"], 3, 0.42, 8, 0.64, 11, 0.38],
+              "heatmap-color": [
+                "interpolate",
+                ["linear"],
+                ["heatmap-density"],
+                0,
+                "rgba(255, 255, 255, 0)",
+                0.2,
+                "rgba(118, 188, 255, 0.2)",
+                0.42,
+                "rgba(64, 145, 255, 0.45)",
+                0.72,
+                "rgba(33, 99, 210, 0.68)",
+                1,
+                "rgba(20, 55, 140, 0.82)",
+              ],
+            },
+          });
+        }
+
         if (map?.getSource("thunder-risk")) {
-          map.getSource("thunder-risk").setData(riskCollection);
+          map.getSource("thunder-risk").setData(thunderCollection);
         } else if (map?.isStyleLoaded()) {
           map.addSource("thunder-risk", {
             type: "geojson",
-            data: riskCollection,
+            data: thunderCollection,
           });
           map.addLayer({
             id: "thunder-risk-heat",
@@ -303,8 +384,13 @@ function App() {
           );
         }
 
+        setSummary({
+          warnings: warningFeatures.length,
+          rainScore: Math.max(0, ...forecastRisks.rain.map((feature) => feature.properties.score)),
+          thunderScore: Math.max(0, ...forecastRisks.thunder.map((feature) => feature.properties.score)),
+        });
         setUpdatedAt(new Date());
-        setStatus("Live");
+        setStatus("Beredskap");
       } catch (error) {
         setStatus(error.message);
         const map = mapRef.current;
@@ -359,7 +445,10 @@ function App() {
     if (!map) return;
 
     if (map.getLayer("rainviewer-radar")) {
-      map.setPaintProperty("rainviewer-radar", "raster-opacity", layers.radar ? 0.72 : 0);
+      map.setPaintProperty("rainviewer-radar", "raster-opacity", layers.radar ? 0.6 : 0);
+    }
+    if (map.getLayer("rain-risk-heat")) {
+      map.setLayoutProperty("rain-risk-heat", "visibility", layers.rain ? "visible" : "none");
     }
     for (const layer of ["thunder-risk-heat", "thunder-risk-core"]) {
       if (map.getLayer(layer)) {
@@ -395,7 +484,7 @@ function App() {
           zoom: 7,
           duration: 900,
         });
-        setStatus("Live");
+        setStatus("Beredskap");
       },
       () => setStatus("Kunde inte hämta position"),
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 },
@@ -409,10 +498,15 @@ function App() {
       <section className="panel panel-top">
         <div>
           <p className="eyebrow">Radar</p>
-          <h1>Åska och nederbörd över Sverige</h1>
+          <h1>Väderberedskap för Sverige</h1>
+          <div className="summary-strip" aria-label="Sammanfattning">
+            <span>{summary.warnings} SMHI-varningar</span>
+            <span>Regnrisk {summary.rainScore}%</span>
+            <span>Åskrisk {summary.thunderScore}%</span>
+          </div>
         </div>
         <div className="status-pill">
-          {status === "Live" ? <Zap size={15} /> : <LoaderCircle className="spin" size={15} />}
+          {status === "Beredskap" ? <AlertTriangle size={15} /> : <LoaderCircle className="spin" size={15} />}
           <span>{status}</span>
         </div>
       </section>
@@ -430,7 +524,7 @@ function App() {
 
         <div className="timeline panel-content">
           <div>
-            <p className="label">Radarbild</p>
+            <p className="label">Senaste radar</p>
             <strong>{activeFrame ? timeLabel(activeFrame.time) : "Väntar"}</strong>
           </div>
           <input
@@ -448,12 +542,21 @@ function App() {
         <div className="controls panel-content" aria-label="Kartlager">
           <button
             type="button"
-            className={layers.radar ? "active" : ""}
-            onClick={() => toggleLayer("radar")}
-            title="Visa radar"
+            className={layers.rain ? "active" : ""}
+            onClick={() => toggleLayer("rain")}
+            title="Visa regnrisk kommande timmar"
           >
             <CloudRain size={18} />
-            <span>Nederbörd</span>
+            <span>Regnrisk</span>
+          </button>
+          <button
+            type="button"
+            className={layers.radar ? "active" : ""}
+            onClick={() => toggleLayer("radar")}
+            title="Visa senaste radarbilder"
+          >
+            <Radar size={18} />
+            <span>Radar</span>
           </button>
           <button
             type="button"
@@ -492,8 +595,9 @@ function App() {
         </div>
 
         <div className="meta panel-content">
-          <span>RainViewer radar</span>
-          <span>Open-Meteo åskrisk, ej liveblixtar</span>
+          <span>Open-Meteo prognosrisk 0-8 h</span>
+          <span>RainViewer senaste radar</span>
+          <span>Ej liveblixtar</span>
           <span>SMHI varningar</span>
           <span>{updatedAt ? `Uppdaterad ${timeLabel(updatedAt.getTime() / 1000)}` : "Ingen data ännu"}</span>
         </div>
