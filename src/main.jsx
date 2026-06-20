@@ -190,6 +190,34 @@ function getLocalRisk(forecast, index, location) {
   };
 }
 
+function buildTimelineSteps(radar, forecast) {
+  const radarFrames = radar.frames ?? [];
+  const forecastTimes = forecast.times ?? [];
+  const currentRadarFrame = radarFrames.at(-1) ?? null;
+  const pastRadarFrames = radarFrames.slice(0, -1);
+
+  return [
+    ...pastRadarFrames.map((frame) => ({
+      type: "radar",
+      label: timeLabel(frame.time * 1000),
+      radarFrame: frame,
+      forecastIndex: 0,
+    })),
+    {
+      type: "now",
+      label: "Nu",
+      radarFrame: currentRadarFrame,
+      forecastIndex: 0,
+    },
+    ...forecastTimes.slice(1).map((time, index) => ({
+      type: "forecast",
+      label: timeLabel(time),
+      radarFrame: currentRadarFrame,
+      forecastIndex: index + 1,
+    })),
+  ];
+}
+
 function getMapCenter(map) {
   const center = map?.getCenter?.();
   return center ? { lat: center.lat, lon: center.lng } : { lat: SWEDEN_CENTER[1], lon: SWEDEN_CENTER[0] };
@@ -277,23 +305,30 @@ function App() {
   const [timeOffset, setTimeOffset] = useState(0);
   const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [updatedAt, setUpdatedAt] = useState(null);
+  const timelineTouchedRef = useRef(false);
   const [localTarget, setLocalTarget] = useState({
     label: "Kartans mitt",
     lat: SWEDEN_CENTER[1],
     lon: SWEDEN_CENTER[0],
   });
 
-  const pastSteps = Math.max(radar.frames.length - 1, 0);
-  const futureSteps = Math.max(forecast.times.length - 1, 0);
-  const boundedOffset = Math.min(Math.max(timeOffset, -pastSteps), futureSteps);
-  const activeForecastIndex = clampIndex(Math.max(boundedOffset, 0), forecast.times.length);
-  const activeRadarFrame = useMemo(() => {
-    if (!radar.frames.length) return null;
-    if (boundedOffset < 0) {
-      return radar.frames[clampIndex(radar.frames.length - 1 + boundedOffset, radar.frames.length)];
-    }
-    return radar.frames.at(-1);
-  }, [boundedOffset, radar.frames]);
+  const timelineSteps = useMemo(() => buildTimelineSteps(radar, forecast), [forecast, radar]);
+  const nowIndex = Math.max((radar.frames?.length ?? 1) - 1, 0);
+  const maxTimeCursor = Math.max(timelineSteps.length - 1, 0);
+  const minTimeOffset = -nowIndex;
+  const maxTimeOffset = maxTimeCursor - nowIndex;
+  const boundedTimeOffset = Math.min(Math.max(timeOffset, minTimeOffset), maxTimeOffset);
+  const boundedTimeCursor = clampIndex(nowIndex + boundedTimeOffset, timelineSteps.length);
+  const activeStep = timelineSteps[boundedTimeCursor] ?? {
+    type: "now",
+    label: "Nu",
+    radarFrame: null,
+    forecastIndex: 0,
+  };
+  const activeForecastIndex = clampIndex(activeStep.forecastIndex ?? 0, forecast.times.length);
+  const activeRadarFrame = activeStep.radarFrame;
+  const isHistoryStep = activeStep.type === "radar";
+  const isForecastStep = activeStep.type === "forecast" || activeStep.type === "now";
 
   const activeRadarUrl = useMemo(() => {
     if (!radar.host || !activeRadarFrame) return null;
@@ -372,8 +407,13 @@ function App() {
   }, []);
 
   useEffect(() => {
-    setTimeOffset((current) => Math.min(Math.max(current, -pastSteps), futureSteps));
-  }, [futureSteps, pastSteps]);
+    if (!timelineSteps.length) return;
+
+    setTimeOffset((current) => {
+      if (!timelineTouchedRef.current) return 0;
+      return Math.min(Math.max(current, -nowIndex), maxTimeCursor - nowIndex);
+    });
+  }, [maxTimeCursor, nowIndex, timelineSteps.length]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -395,7 +435,7 @@ function App() {
         type: "heatmap",
         source: "rain-risk",
         layout: {
-          visibility: layers.rain && boundedOffset >= 0 ? "visible" : "none",
+          visibility: layers.rain && isForecastStep ? "visible" : "none",
         },
         paint: {
           "heatmap-weight": ["interpolate", ["linear"], ["get", "score"], 0, 0, 25, 0.18, 60, 0.68, 100, 1],
@@ -430,7 +470,7 @@ function App() {
         type: "heatmap",
         source: "thunder-risk",
         layout: {
-          visibility: layers.thunder && boundedOffset >= 0 ? "visible" : "none",
+          visibility: layers.thunder && isForecastStep ? "visible" : "none",
         },
         paint: {
           "heatmap-weight": ["interpolate", ["linear"], ["get", "score"], 0, 0, 25, 0.22, 65, 0.78, 100, 1],
@@ -487,7 +527,7 @@ function App() {
         },
       });
     }
-  }, [activeForecastIndex, boundedOffset, forecast, layers.rain, layers.thunder, styleReady, warnings, warningsOpen]);
+  }, [activeForecastIndex, forecast, isForecastStep, layers.rain, layers.thunder, styleReady, warnings, warningsOpen]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -508,31 +548,31 @@ function App() {
       type: "raster",
       source: "rainviewer-radar",
       paint: {
-        "raster-opacity": layers.rain ? (boundedOffset < 0 ? 0.64 : 0.16) : 0,
+        "raster-opacity": layers.rain ? (isHistoryStep ? 0.64 : 0.16) : 0,
         "raster-fade-duration": 240,
       },
     });
-  }, [activeRadarUrl, boundedOffset, layers.rain, styleReady]);
+  }, [activeRadarUrl, isHistoryStep, layers.rain, styleReady]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     if (map.getLayer("rain-risk-heat")) {
-      map.setLayoutProperty("rain-risk-heat", "visibility", layers.rain && boundedOffset >= 0 ? "visible" : "none");
+      map.setLayoutProperty("rain-risk-heat", "visibility", layers.rain && isForecastStep ? "visible" : "none");
     }
     if (map.getLayer("rainviewer-radar")) {
-      map.setPaintProperty("rainviewer-radar", "raster-opacity", layers.rain ? (boundedOffset < 0 ? 0.64 : 0.16) : 0);
+      map.setPaintProperty("rainviewer-radar", "raster-opacity", layers.rain ? (isHistoryStep ? 0.64 : 0.16) : 0);
     }
     if (map.getLayer("thunder-risk-heat")) {
-      map.setLayoutProperty("thunder-risk-heat", "visibility", layers.thunder && boundedOffset >= 0 ? "visible" : "none");
+      map.setLayoutProperty("thunder-risk-heat", "visibility", layers.thunder && isForecastStep ? "visible" : "none");
     }
     for (const layer of ["smhi-warning-fill", "smhi-warning-line"]) {
       if (map.getLayer(layer)) {
         map.setLayoutProperty(layer, "visibility", warningsOpen ? "visible" : "none");
       }
     }
-  }, [boundedOffset, layers, warningsOpen]);
+  }, [isForecastStep, isHistoryStep, layers, warningsOpen]);
 
   function toggleLayer(layer) {
     setLayers((current) => ({ ...current, [layer]: !current[layer] }));
@@ -568,12 +608,8 @@ function App() {
     );
   }
 
-  const selectedLabel = (() => {
-    if (boundedOffset === 0) return "Nu";
-    if (boundedOffset > 0) return `+${boundedOffset} h`;
-    const frame = activeRadarFrame;
-    return frame ? timeLabel(frame.time * 1000) : `${boundedOffset}`;
-  })();
+  const selectedLabel = activeStep.label;
+  const nowDotPosition = maxTimeCursor > 0 ? (nowIndex / maxTimeCursor) * 100 : 0;
 
   return (
     <main className={`app-shell ${panelCollapsed ? "panel-collapsed" : ""}`}>
@@ -622,17 +658,20 @@ function App() {
           <div className="time-axis">
             <input
               type="range"
-              min={-pastSteps}
-              max={futureSteps}
+              min="0"
+              max={maxTimeCursor}
               step="1"
-              value={boundedOffset}
-              onChange={(event) => setTimeOffset(Number(event.target.value))}
+              value={boundedTimeCursor}
+              onChange={(event) => {
+                timelineTouchedRef.current = true;
+                setTimeOffset(Number(event.target.value) - nowIndex);
+              }}
               aria-label="Välj tid"
             />
-            {pastSteps + futureSteps > 0 ? (
+            {maxTimeCursor > 0 ? (
               <span
                 className="now-dot"
-                style={{ left: `${(pastSteps / Math.max(pastSteps + futureSteps, 1)) * 100}%` }}
+                style={{ left: `${nowDotPosition}%` }}
                 title="Nu"
               />
             ) : null}
