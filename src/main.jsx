@@ -2,7 +2,17 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { CloudRain, Crosshair, Layers, LoaderCircle, Zap } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  CloudRain,
+  Crosshair,
+  LoaderCircle,
+  MapPin,
+  Sparkles,
+  Wind,
+  Zap,
+} from "lucide-react";
 import "./styles.css";
 
 const SWEDEN_CENTER = [15.2, 62.4];
@@ -10,6 +20,11 @@ const SWEDEN_BOUNDS = [
   [9.2, 54.8],
   [25.2, 69.4],
 ];
+
+const EMPTY_FEATURE_COLLECTION = {
+  type: "FeatureCollection",
+  features: [],
+};
 
 const STATIONS = [
   { name: "Malmö", lat: 55.61, lon: 13.0 },
@@ -79,6 +94,45 @@ async function fetchThunderRisk() {
   });
 }
 
+async function fetchSmhiWarnings() {
+  const response = await fetch("https://opendata-download-warnings.smhi.se/ibww/api/version/1/warning.json");
+  if (!response.ok) throw new Error("Kunde inte hämta SMHI-varningar");
+  const warnings = await response.json();
+
+  return warnings.flatMap((warning) =>
+    (warning.warningAreas ?? [])
+      .filter((warningArea) => warningArea.area?.geometry)
+      .map((warningArea) => ({
+        ...warningArea.area,
+        properties: {
+          id: warningArea.id,
+          event: warning.event?.sv ?? "Vädervarning",
+          areaName: warningArea.areaName?.sv ?? "Okänt område",
+          level: warningArea.warningLevel?.sv ?? "Varning",
+          levelCode: warningArea.warningLevel?.code ?? "MESSAGE",
+          description: warningArea.eventDescription?.sv ?? warning.event?.sv ?? "Vädervarning",
+          start: warningArea.approximateStart,
+        },
+      })),
+  );
+}
+
+function warningColorExpression(alpha = 0.32) {
+  return [
+    "match",
+    ["get", "levelCode"],
+    "RED",
+    `rgba(218, 41, 28, ${alpha})`,
+    "ORANGE",
+    `rgba(245, 131, 32, ${alpha})`,
+    "YELLOW",
+    `rgba(255, 199, 44, ${alpha})`,
+    "MESSAGE",
+    `rgba(84, 111, 255, ${alpha})`,
+    `rgba(115, 122, 132, ${alpha})`,
+  ];
+}
+
 function timeLabel(unixSeconds) {
   return new Intl.DateTimeFormat("sv-SE", {
     hour: "2-digit",
@@ -91,8 +145,8 @@ function App() {
   const mapContainerRef = useRef(null);
   const [status, setStatus] = useState("Laddar karta");
   const [radar, setRadar] = useState({ host: "", frames: [], index: 0 });
-  const [showRadar, setShowRadar] = useState(true);
-  const [showRisk, setShowRisk] = useState(true);
+  const [layers, setLayers] = useState({ radar: true, thunder: true, warnings: true });
+  const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [updatedAt, setUpdatedAt] = useState(null);
 
   const activeFrame = radar.frames[radar.index];
@@ -110,11 +164,7 @@ function App() {
       center: SWEDEN_CENTER,
       zoom: 4.25,
       minZoom: 3,
-      maxZoom: 8,
-      maxBounds: [
-        [4.5, 52.5],
-        [31, 71.8],
-      ],
+      maxZoom: 12,
       attributionControl: { compact: true },
     });
 
@@ -137,9 +187,10 @@ function App() {
     async function loadData() {
       try {
         setStatus("Hämtar väderdata");
-        const [radarData, riskFeatures] = await Promise.all([
+        const [radarData, riskFeatures, warningFeatures] = await Promise.all([
           fetchRadarFrames(),
           fetchThunderRisk(),
+          fetchSmhiWarnings(),
         ]);
 
         if (cancelled) return;
@@ -151,17 +202,21 @@ function App() {
         });
 
         const map = mapRef.current;
-        const featureCollection = {
+        const riskCollection = {
           type: "FeatureCollection",
           features: riskFeatures,
         };
+        const warningCollection = {
+          type: "FeatureCollection",
+          features: warningFeatures,
+        };
 
         if (map?.getSource("thunder-risk")) {
-          map.getSource("thunder-risk").setData(featureCollection);
+          map.getSource("thunder-risk").setData(riskCollection);
         } else if (map?.isStyleLoaded()) {
           map.addSource("thunder-risk", {
             type: "geojson",
-            data: featureCollection,
+            data: riskCollection,
           });
           map.addLayer({
             id: "thunder-risk-glow",
@@ -188,10 +243,47 @@ function App() {
           });
         }
 
+        if (map?.getSource("smhi-warnings")) {
+          map.getSource("smhi-warnings").setData(warningCollection);
+        } else if (map?.isStyleLoaded()) {
+          map.addSource("smhi-warnings", {
+            type: "geojson",
+            data: warningCollection,
+          });
+          map.addLayer(
+            {
+              id: "smhi-warning-fill",
+              type: "fill",
+              source: "smhi-warnings",
+              paint: {
+                "fill-color": warningColorExpression(0.24),
+                "fill-opacity": 1,
+              },
+            },
+            "thunder-risk-glow",
+          );
+          map.addLayer(
+            {
+              id: "smhi-warning-line",
+              type: "line",
+              source: "smhi-warnings",
+              paint: {
+                "line-color": warningColorExpression(0.9),
+                "line-width": 1.2,
+              },
+            },
+            "thunder-risk-glow",
+          );
+        }
+
         setUpdatedAt(new Date());
         setStatus("Live");
       } catch (error) {
         setStatus(error.message);
+        const map = mapRef.current;
+        if (map?.getSource("smhi-warnings")) {
+          map.getSource("smhi-warnings").setData(EMPTY_FEATURE_COLLECTION);
+        }
       }
     }
 
@@ -221,6 +313,7 @@ function App() {
       type: "raster",
       tiles: [activeRadarUrl],
       tileSize: 256,
+      maxzoom: 7,
       attribution: "Weather data by RainViewer",
     });
     map.addLayer({
@@ -228,32 +321,62 @@ function App() {
       type: "raster",
       source: "rainviewer-radar",
       paint: {
-        "raster-opacity": showRadar ? 0.72 : 0,
+        "raster-opacity": layers.radar ? 0.72 : 0,
         "raster-fade-duration": 240,
       },
     });
-  }, [activeRadarUrl]);
+  }, [activeRadarUrl, layers.radar]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     if (map.getLayer("rainviewer-radar")) {
-      map.setPaintProperty("rainviewer-radar", "raster-opacity", showRadar ? 0.72 : 0);
+      map.setPaintProperty("rainviewer-radar", "raster-opacity", layers.radar ? 0.72 : 0);
     }
     for (const layer of ["thunder-risk-glow", "thunder-risk-points"]) {
       if (map.getLayer(layer)) {
-        map.setLayoutProperty(layer, "visibility", showRisk ? "visible" : "none");
+        map.setLayoutProperty(layer, "visibility", layers.thunder ? "visible" : "none");
       }
     }
-  }, [showRadar, showRisk]);
+    for (const layer of ["smhi-warning-fill", "smhi-warning-line"]) {
+      if (map.getLayer(layer)) {
+        map.setLayoutProperty(layer, "visibility", layers.warnings ? "visible" : "none");
+      }
+    }
+  }, [layers]);
+
+  function toggleLayer(layer) {
+    setLayers((current) => ({ ...current, [layer]: !current[layer] }));
+  }
 
   function locateSweden() {
     mapRef.current?.fitBounds(SWEDEN_BOUNDS, { padding: 40, duration: 700 });
   }
 
+  function locateUser() {
+    if (!navigator.geolocation) {
+      setStatus("Position stöds inte");
+      return;
+    }
+
+    setStatus("Hämtar position");
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        mapRef.current?.flyTo({
+          center: [position.coords.longitude, position.coords.latitude],
+          zoom: 7,
+          duration: 900,
+        });
+        setStatus("Live");
+      },
+      () => setStatus("Kunde inte hämta position"),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 },
+    );
+  }
+
   return (
-    <main className="app-shell">
+    <main className={`app-shell ${panelCollapsed ? "panel-collapsed" : ""}`}>
       <div ref={mapContainerRef} className="map" aria-label="Karta över Sverige med radar" />
 
       <section className="panel panel-top">
@@ -267,8 +390,18 @@ function App() {
         </div>
       </section>
 
-      <section className="panel panel-bottom">
-        <div className="timeline">
+      <section className={`panel panel-bottom ${panelCollapsed ? "collapsed" : ""}`}>
+        <button
+          type="button"
+          className="panel-toggle"
+          onClick={() => setPanelCollapsed((value) => !value)}
+          aria-label={panelCollapsed ? "Visa lagerpanelen" : "Minimera lagerpanelen"}
+          title={panelCollapsed ? "Visa lagerpanelen" : "Minimera lagerpanelen"}
+        >
+          <ChevronDown size={18} />
+        </button>
+
+        <div className="timeline panel-content">
           <div>
             <p className="label">Radarbild</p>
             <strong>{activeFrame ? timeLabel(activeFrame.time) : "Väntar"}</strong>
@@ -285,34 +418,56 @@ function App() {
           />
         </div>
 
-        <div className="controls" aria-label="Kartlager">
+        <div className="controls panel-content" aria-label="Kartlager">
           <button
             type="button"
-            className={showRadar ? "active" : ""}
-            onClick={() => setShowRadar((value) => !value)}
+            className={layers.radar ? "active" : ""}
+            onClick={() => toggleLayer("radar")}
             title="Visa radar"
           >
             <CloudRain size={18} />
-            <span>Radar</span>
+            <span>Nederbörd</span>
           </button>
           <button
             type="button"
-            className={showRisk ? "active" : ""}
-            onClick={() => setShowRisk((value) => !value)}
+            className={layers.thunder ? "active" : ""}
+            onClick={() => toggleLayer("thunder")}
             title="Visa åskrisk"
           >
-            <Layers size={18} />
-            <span>Risk</span>
+            <Zap size={18} />
+            <span>Åska</span>
           </button>
-          <button type="button" onClick={locateSweden} title="Centrera Sverige">
+          <button
+            type="button"
+            className={layers.warnings ? "active" : ""}
+            onClick={() => toggleLayer("warnings")}
+            title="Visa SMHI-varningar"
+          >
+            <AlertTriangle size={18} />
+            <span>Varningar</span>
+          </button>
+          <button type="button" disabled title="Vindlager kommer senare">
+            <Wind size={18} />
+            <span>Vind</span>
+          </button>
+          <button type="button" disabled title="Norrskenslager kommer senare">
+            <Sparkles size={18} />
+            <span>Norrsken</span>
+          </button>
+          <button type="button" onClick={locateUser} title="Gå till min position">
+            <MapPin size={18} />
+            <span>Min plats</span>
+          </button>
+          <button type="button" onClick={locateSweden} title="Visa Sverige">
             <Crosshair size={18} />
-            <span>Centrera</span>
+            <span>Sverige</span>
           </button>
         </div>
 
-        <div className="meta">
+        <div className="meta panel-content">
           <span>RainViewer radar</span>
           <span>Open-Meteo åskrisk</span>
+          <span>SMHI varningar</span>
           <span>{updatedAt ? `Uppdaterad ${timeLabel(updatedAt.getTime() / 1000)}` : "Ingen data ännu"}</span>
         </div>
       </section>

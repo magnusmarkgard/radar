@@ -66,6 +66,26 @@ input {
   padding: 14px;
 }
 
+.panel-toggle {
+  display: none;
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  width: 34px;
+  height: 34px;
+  border: 1px solid rgba(25, 28, 25, 0.12);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.72);
+  color: #242826;
+  cursor: pointer;
+  place-items: center;
+}
+
+.collapsed .panel-toggle svg {
+  transform: rotate(180deg);
+}
+
 .eyebrow,
 .label,
 .meta {
@@ -137,6 +157,7 @@ input[type="range"] {
   gap: 8px;
   flex-wrap: wrap;
   justify-content: flex-end;
+  max-width: 570px;
 }
 
 .controls button {
@@ -168,6 +189,17 @@ input[type="range"] {
   border-color: rgba(22, 24, 23, 0.8);
   background: #161817;
   color: #f7f8f5;
+}
+
+.controls button:disabled {
+  color: #858c87;
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+
+.controls button:disabled:hover {
+  transform: none;
+  background: rgba(255, 255, 255, 0.58);
 }
 
 .meta {
@@ -208,6 +240,34 @@ input[type="range"] {
 
   .panel-bottom {
     bottom: 10px;
+    gap: 12px;
+    max-height: min(44vh, 330px);
+    overflow: auto;
+    padding: 48px 12px 12px;
+    transition:
+      max-height 180ms ease,
+      padding 180ms ease;
+  }
+
+  .panel-toggle {
+    display: grid;
+  }
+
+  .panel-bottom.collapsed {
+    left: auto;
+    width: 54px;
+    height: 54px;
+    max-height: 54px;
+    overflow: hidden;
+    padding: 0;
+  }
+
+  .panel-bottom.collapsed .panel-content {
+    display: none;
+  }
+
+  .panel-bottom.collapsed .panel-toggle {
+    inset: 9px;
   }
 
   .status-pill {
@@ -221,7 +281,8 @@ input[type="range"] {
 
   .controls {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    max-width: none;
   }
 
   .controls button {
@@ -237,7 +298,12 @@ input[type="range"] {
 
   .maplibregl-ctrl-bottom-left,
   .maplibregl-ctrl-bottom-right {
-    margin-bottom: 214px;
+    margin-bottom: 206px;
+  }
+
+  .panel-collapsed .maplibregl-ctrl-bottom-left,
+  .panel-collapsed .maplibregl-ctrl-bottom-right {
+    margin-bottom: 76px;
   }
 }
 
@@ -248,5 +314,9 @@ input[type="range"] {
 
   .controls button {
     height: 40px;
+  }
+
+  h1 {
+    max-width: calc(100% - 46px);
   }
 }
