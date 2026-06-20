@@ -24,9 +24,9 @@ const EMPTY_FEATURE_COLLECTION = {
 };
 
 const FORECAST_GRID = [
-  55.5, 57.0, 58.5, 60.0, 61.5, 63.0, 64.5, 66.0, 67.5,
+  55.0, 56.0, 57.0, 58.0, 59.0, 60.0, 61.0, 62.0, 63.0, 64.0, 65.0, 66.0, 67.0, 68.0,
 ].flatMap((lat) =>
-  [10.5, 12.5, 14.5, 16.5, 18.5, 20.5, 22.5, 24.5].map((lon) => ({
+  [10.0, 11.5, 13.0, 14.5, 16.0, 17.5, 19.0, 20.5, 22.0, 23.5, 25.0].map((lon) => ({
     name: `${lat.toFixed(1)}, ${lon.toFixed(1)}`,
     lat,
     lon,
@@ -434,52 +434,26 @@ function App() {
         },
         paint: {
           "heatmap-weight": ["interpolate", ["linear"], ["get", "score"], 0, 0, 25, 0.22, 65, 0.78, 100, 1],
-          "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 3, 0.55, 7, 1.2, 10, 1.8],
-          "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 3, 32, 5, 58, 8, 88, 11, 118],
-          "heatmap-opacity": 0.62,
+          "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 3, 0.72, 6, 1.45, 9, 2.0],
+          "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 3, 54, 5, 96, 7, 140, 10, 190],
+          "heatmap-opacity": 0.78,
           "heatmap-color": [
             "interpolate",
             ["linear"],
             ["heatmap-density"],
             0,
             "rgba(255, 255, 255, 0)",
-            0.18,
-            "rgba(255, 220, 90, 0.22)",
-            0.38,
-            "rgba(255, 190, 11, 0.46)",
-            0.62,
-            "rgba(255, 120, 43, 0.68)",
-            0.86,
-            "rgba(218, 41, 28, 0.82)",
+            0.14,
+            "rgba(255, 220, 90, 0.18)",
+            0.34,
+            "rgba(255, 190, 11, 0.4)",
+            0.58,
+            "rgba(255, 120, 43, 0.62)",
+            0.82,
+            "rgba(218, 41, 28, 0.78)",
             1,
-            "rgba(118, 19, 8, 0.9)",
+            "rgba(118, 19, 8, 0.86)",
           ],
-        },
-      });
-      map.addLayer({
-        id: "thunder-risk-core",
-        type: "circle",
-        source: "thunder-risk",
-        filter: [">=", ["get", "score"], 25],
-        layout: {
-          visibility: layers.thunder && boundedOffset >= 0 ? "visible" : "none",
-        },
-        paint: {
-          "circle-color": [
-            "interpolate",
-            ["linear"],
-            ["get", "score"],
-            25,
-            "#ffcf33",
-            55,
-            "#ff7a1a",
-            80,
-            "#d9291c",
-          ],
-          "circle-opacity": ["interpolate", ["linear"], ["get", "score"], 25, 0.35, 80, 0.82],
-          "circle-radius": ["interpolate", ["linear"], ["zoom"], 3, 4, 6, 8, 9, 14],
-          "circle-stroke-color": "rgba(255,255,255,0.84)",
-          "circle-stroke-width": 1,
         },
       });
     }
@@ -552,9 +526,6 @@ function App() {
     }
     if (map.getLayer("thunder-risk-heat")) {
       map.setLayoutProperty("thunder-risk-heat", "visibility", layers.thunder && boundedOffset >= 0 ? "visible" : "none");
-    }
-    if (map.getLayer("thunder-risk-core")) {
-      map.setLayoutProperty("thunder-risk-core", "visibility", layers.thunder && boundedOffset >= 0 ? "visible" : "none");
     }
     for (const layer of ["smhi-warning-fill", "smhi-warning-line"]) {
       if (map.getLayer(layer)) {
