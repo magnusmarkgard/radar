@@ -26,25 +26,25 @@ const EMPTY_FEATURE_COLLECTION = {
   features: [],
 };
 
-const STATIONS = [
-  { name: "Malmö", lat: 55.61, lon: 13.0 },
-  { name: "Göteborg", lat: 57.71, lon: 11.97 },
-  { name: "Jönköping", lat: 57.78, lon: 14.16 },
-  { name: "Stockholm", lat: 59.33, lon: 18.06 },
-  { name: "Karlstad", lat: 59.38, lon: 13.5 },
-  { name: "Östersund", lat: 63.18, lon: 14.64 },
-  { name: "Sundsvall", lat: 62.39, lon: 17.31 },
-  { name: "Umeå", lat: 63.83, lon: 20.26 },
-  { name: "Luleå", lat: 65.58, lon: 22.15 },
-  { name: "Kiruna", lat: 67.86, lon: 20.23 },
-];
+const THUNDER_GRID = [
+  55.5, 57.0, 58.5, 60.0, 61.5, 63.0, 64.5, 66.0, 67.5,
+].flatMap((lat) =>
+  [10.5, 12.5, 14.5, 16.5, 18.5, 20.5, 22.5, 24.5].map((lon) => ({
+    name: `${lat.toFixed(1)}, ${lon.toFixed(1)}`,
+    lat,
+    lon,
+  })),
+);
 
 function classifyRisk(cape = 0, lightningPotential = 0) {
-  const score = Math.max(lightningPotential * 18, Math.min(cape / 35, 100));
-  if (score >= 55) return { label: "Hög", score, color: "#ff6b35" };
-  if (score >= 25) return { label: "Måttlig", score, color: "#ffbe0b" };
-  if (score >= 8) return { label: "Låg", score, color: "#3a86ff" };
-  return { label: "Minimal", score, color: "#8e9aaf" };
+  const capeScore = Math.min(cape / 22, 100);
+  const lpiScore = lightningPotential ? lightningPotential * 22 : 0;
+  const score = Math.max(capeScore, lpiScore);
+
+  if (score >= 62) return { label: "Hög", score };
+  if (score >= 32) return { label: "Måttlig", score };
+  if (score >= 12) return { label: "Låg", score };
+  return { label: "Minimal", score };
 }
 
 async function fetchRadarFrames() {
@@ -56,8 +56,8 @@ async function fetchRadarFrames() {
 }
 
 async function fetchThunderRisk() {
-  const latitude = STATIONS.map((station) => station.lat).join(",");
-  const longitude = STATIONS.map((station) => station.lon).join(",");
+  const latitude = THUNDER_GRID.map((point) => point.lat).join(",");
+  const longitude = THUNDER_GRID.map((point) => point.lon).join(",");
   const params = new URLSearchParams({
     latitude,
     longitude,
@@ -77,18 +77,18 @@ async function fetchThunderRisk() {
     const cape = Math.max(0, ...capeValues.filter(Number.isFinite));
     const lightningPotential = Math.max(0, ...lpiValues.filter(Number.isFinite));
     const risk = classifyRisk(cape, lightningPotential);
-    const station = STATIONS[index];
+    const point = THUNDER_GRID[index];
 
     return {
       type: "Feature",
-      geometry: { type: "Point", coordinates: [station.lon, station.lat] },
+      geometry: { type: "Point", coordinates: [point.lon, point.lat] },
       properties: {
-        name: station.name,
+        name: point.name,
         cape: Math.round(cape),
         lightningPotential: Number(lightningPotential.toFixed(1)),
         risk: risk.label,
         score: Math.round(risk.score),
-        color: risk.color,
+        heat: Math.min(Math.max(risk.score / 100, 0), 1),
       },
     };
   });
@@ -219,26 +219,53 @@ function App() {
             data: riskCollection,
           });
           map.addLayer({
-            id: "thunder-risk-glow",
-            type: "circle",
+            id: "thunder-risk-heat",
+            type: "heatmap",
             source: "thunder-risk",
             paint: {
-              "circle-color": ["get", "color"],
-              "circle-opacity": 0.14,
-              "circle-radius": ["interpolate", ["linear"], ["get", "score"], 0, 18, 80, 52],
-              "circle-blur": 0.8,
+              "heatmap-weight": ["interpolate", ["linear"], ["get", "score"], 0, 0, 25, 0.22, 65, 0.78, 100, 1],
+              "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 3, 0.55, 7, 1.2, 10, 1.8],
+              "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 3, 32, 5, 58, 8, 88, 11, 118],
+              "heatmap-opacity": ["interpolate", ["linear"], ["zoom"], 3, 0.52, 8, 0.72, 11, 0.42],
+              "heatmap-color": [
+                "interpolate",
+                ["linear"],
+                ["heatmap-density"],
+                0,
+                "rgba(255, 255, 255, 0)",
+                0.18,
+                "rgba(255, 220, 90, 0.22)",
+                0.38,
+                "rgba(255, 190, 11, 0.46)",
+                0.62,
+                "rgba(255, 120, 43, 0.68)",
+                0.86,
+                "rgba(218, 41, 28, 0.82)",
+                1,
+                "rgba(118, 19, 8, 0.9)",
+              ],
             },
           });
           map.addLayer({
-            id: "thunder-risk-points",
+            id: "thunder-risk-core",
             type: "circle",
             source: "thunder-risk",
+            filter: [">=", ["get", "score"], 28],
             paint: {
-              "circle-color": ["get", "color"],
-              "circle-opacity": 0.86,
-              "circle-radius": ["interpolate", ["linear"], ["get", "score"], 0, 5, 80, 12],
-              "circle-stroke-color": "#ffffff",
-              "circle-stroke-width": 1.4,
+              "circle-color": [
+                "interpolate",
+                ["linear"],
+                ["get", "score"],
+                28,
+                "#ffcf33",
+                58,
+                "#ff7a1a",
+                82,
+                "#d9291c",
+              ],
+              "circle-opacity": ["interpolate", ["linear"], ["zoom"], 3, 0.18, 7, 0.48, 10, 0.66],
+              "circle-radius": ["interpolate", ["linear"], ["zoom"], 3, 8, 7, 16, 10, 22],
+              "circle-blur": 0.35,
             },
           });
         }
@@ -260,7 +287,7 @@ function App() {
                 "fill-opacity": 1,
               },
             },
-            "thunder-risk-glow",
+            "thunder-risk-heat",
           );
           map.addLayer(
             {
@@ -272,7 +299,7 @@ function App() {
                 "line-width": 1.2,
               },
             },
-            "thunder-risk-glow",
+            "thunder-risk-heat",
           );
         }
 
@@ -334,7 +361,7 @@ function App() {
     if (map.getLayer("rainviewer-radar")) {
       map.setPaintProperty("rainviewer-radar", "raster-opacity", layers.radar ? 0.72 : 0);
     }
-    for (const layer of ["thunder-risk-glow", "thunder-risk-points"]) {
+    for (const layer of ["thunder-risk-heat", "thunder-risk-core"]) {
       if (map.getLayer(layer)) {
         map.setLayoutProperty(layer, "visibility", layers.thunder ? "visible" : "none");
       }
@@ -435,7 +462,7 @@ function App() {
             title="Visa åskrisk"
           >
             <Zap size={18} />
-            <span>Åska</span>
+            <span>Åskrisk</span>
           </button>
           <button
             type="button"
@@ -466,7 +493,7 @@ function App() {
 
         <div className="meta panel-content">
           <span>RainViewer radar</span>
-          <span>Open-Meteo åskrisk</span>
+          <span>Open-Meteo åskrisk, ej liveblixtar</span>
           <span>SMHI varningar</span>
           <span>{updatedAt ? `Uppdaterad ${timeLabel(updatedAt.getTime() / 1000)}` : "Ingen data ännu"}</span>
         </div>
