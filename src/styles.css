@@ -188,7 +188,7 @@ input {
   backdrop-filter: blur(18px);
 }
 
-.warning-popover a,
+.warning-row,
 .warning-empty {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -199,10 +199,6 @@ input {
   border-radius: 8px;
   color: #262b28;
   text-decoration: none;
-}
-
-.warning-popover a:hover {
-  background: rgba(255, 255, 255, 0.7);
 }
 
 .warning-popover strong {
@@ -235,6 +231,11 @@ input {
   color: #111313;
   font-size: 0.82rem;
   font-weight: 720;
+  text-decoration: none;
+}
+
+.warning-popover .smhi-link:hover {
+  text-decoration: underline;
 }
 
 .panel-bottom {

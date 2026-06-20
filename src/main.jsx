@@ -195,11 +195,6 @@ function getMapCenter(map) {
   return center ? { lat: center.lat, lon: center.lng } : { lat: SWEDEN_CENTER[1], lon: SWEDEN_CENTER[0] };
 }
 
-function getSmhiUrl(warning) {
-  const area = warning?.areaName ? `?query=${encodeURIComponent(warning.areaName)}` : "";
-  return `https://www.smhi.se/vader/varningar-och-risker/varningar-och-meddelanden${area}`;
-}
-
 function statusText(status) {
   if (status === "Redo") return null;
   return status;
@@ -252,21 +247,16 @@ function WarningDisclosure({ warnings }) {
       <div className="warning-popover">
         {summaries.length ? (
           summaries.map((warning) => (
-            <a
-              href={getSmhiUrl(warning)}
-              key={`${warning.id}-${warning.areaName}`}
-              rel="noreferrer"
-              target="_blank"
-            >
+            <div className="warning-row" key={`${warning.id}-${warning.areaName}`}>
               <strong>{warning.level}</strong>
               <span>{warning.event}</span>
               <em>{warning.areaName}</em>
-            </a>
+            </div>
           ))
         ) : (
           <span className="warning-empty">Inga aktiva SMHI-varningar</span>
         )}
-        <a className="smhi-link" href="https://www.smhi.se/vader/varningar-och-risker/varningar-och-meddelanden" rel="noreferrer" target="_blank">
+        <a className="smhi-link" href="https://www.smhi.se/vader" rel="noreferrer" target="_blank">
           Läs mer hos SMHI
         </a>
       </div>
@@ -533,11 +523,11 @@ function App() {
       type: "raster",
       source: "rainviewer-radar",
       paint: {
-        "raster-opacity": activeTick?.kind === "radar" ? 0.58 : 0.2,
+        "raster-opacity": layers.rain ? (activeTick?.kind === "radar" ? 0.58 : 0.2) : 0,
         "raster-fade-duration": 240,
       },
     });
-  }, [activeRadarUrl, activeTick?.kind, styleReady]);
+  }, [activeRadarUrl, activeTick?.kind, layers.rain, styleReady]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -546,10 +536,13 @@ function App() {
     if (map.getLayer("rain-risk-heat")) {
       map.setLayoutProperty("rain-risk-heat", "visibility", layers.rain ? "visible" : "none");
     }
+    if (map.getLayer("rainviewer-radar")) {
+      map.setPaintProperty("rainviewer-radar", "raster-opacity", layers.rain ? (activeTick?.kind === "radar" ? 0.58 : 0.2) : 0);
+    }
     if (map.getLayer("thunder-risk-heat")) {
       map.setLayoutProperty("thunder-risk-heat", "visibility", layers.thunder ? "visible" : "none");
     }
-  }, [layers]);
+  }, [activeTick?.kind, layers]);
 
   function toggleLayer(layer) {
     setLayers((current) => ({ ...current, [layer]: !current[layer] }));
