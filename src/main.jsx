@@ -274,7 +274,7 @@ function App() {
   const [warnings, setWarnings] = useState([]);
   const [layers, setLayers] = useState({ rain: true, thunder: true });
   const [warningsOpen, setWarningsOpen] = useState(false);
-  const [selectedTick, setSelectedTick] = useState(0);
+  const [timeOffset, setTimeOffset] = useState(0);
   const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [updatedAt, setUpdatedAt] = useState(null);
   const [localTarget, setLocalTarget] = useState({
@@ -283,45 +283,17 @@ function App() {
     lon: SWEDEN_CENTER[0],
   });
 
-  const timeline = useMemo(() => {
-    const radarTicks = radar.frames.map((frame) => ({
-      kind: "radar",
-      time: frame.time * 1000,
-      label: timeLabel(frame.time * 1000),
-    }));
-    const forecastTicks = forecast.times.map((time, index) => ({
-      kind: "forecast",
-      forecastIndex: index,
-      time: new Date(time).getTime(),
-      label: timeLabel(time),
-    }));
-
-    return [...radarTicks, ...forecastTicks].sort((a, b) => a.time - b.time);
-  }, [forecast.times, radar.frames]);
-
-  const nowIndex = useMemo(() => {
-    if (!timeline.length) return 0;
-    const now = Date.now();
-    return timeline.reduce(
-      (best, tick, index) =>
-        Math.abs(tick.time - now) < Math.abs(timeline[best].time - now) ? index : best,
-      0,
-    );
-  }, [timeline]);
-
-  const activeTick = timeline[clampIndex(selectedTick, timeline.length)] ?? null;
-  const activeForecastIndex = clampIndex(
-    activeTick?.kind === "forecast" ? activeTick.forecastIndex : 0,
-    forecast.times.length,
-  );
+  const pastSteps = Math.max(radar.frames.length - 1, 0);
+  const futureSteps = Math.max(forecast.times.length - 1, 0);
+  const boundedOffset = Math.min(Math.max(timeOffset, -pastSteps), futureSteps);
+  const activeForecastIndex = clampIndex(Math.max(boundedOffset, 0), forecast.times.length);
   const activeRadarFrame = useMemo(() => {
-    if (!radar.frames.length || !activeTick) return null;
-    const frame =
-      radar.frames
-        .filter((candidate) => candidate.time * 1000 <= activeTick.time)
-        .at(-1) ?? radar.frames.at(-1);
-    return frame;
-  }, [activeTick, radar.frames]);
+    if (!radar.frames.length) return null;
+    if (boundedOffset < 0) {
+      return radar.frames[clampIndex(radar.frames.length - 1 + boundedOffset, radar.frames.length)];
+    }
+    return radar.frames.at(-1);
+  }, [boundedOffset, radar.frames]);
 
   const activeRadarUrl = useMemo(() => {
     if (!radar.host || !activeRadarFrame) return null;
@@ -400,8 +372,8 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (timeline.length) setSelectedTick(nowIndex);
-  }, [nowIndex, timeline.length]);
+    setTimeOffset((current) => Math.min(Math.max(current, -pastSteps), futureSteps));
+  }, [futureSteps, pastSteps]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -422,6 +394,9 @@ function App() {
         id: "rain-risk-heat",
         type: "heatmap",
         source: "rain-risk",
+        layout: {
+          visibility: layers.rain && boundedOffset >= 0 ? "visible" : "none",
+        },
         paint: {
           "heatmap-weight": ["interpolate", ["linear"], ["get", "score"], 0, 0, 25, 0.18, 60, 0.68, 100, 1],
           "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 3, 0.45, 7, 1.05, 10, 1.6],
@@ -454,6 +429,9 @@ function App() {
         id: "thunder-risk-heat",
         type: "heatmap",
         source: "thunder-risk",
+        layout: {
+          visibility: layers.thunder && boundedOffset >= 0 ? "visible" : "none",
+        },
         paint: {
           "heatmap-weight": ["interpolate", ["linear"], ["get", "score"], 0, 0, 25, 0.22, 65, 0.78, 100, 1],
           "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 3, 0.55, 7, 1.2, 10, 1.8],
@@ -483,6 +461,9 @@ function App() {
         type: "circle",
         source: "thunder-risk",
         filter: [">=", ["get", "score"], 25],
+        layout: {
+          visibility: layers.thunder && boundedOffset >= 0 ? "visible" : "none",
+        },
         paint: {
           "circle-color": [
             "interpolate",
@@ -532,7 +513,7 @@ function App() {
         },
       });
     }
-  }, [activeForecastIndex, forecast, styleReady, warnings, warningsOpen]);
+  }, [activeForecastIndex, boundedOffset, forecast, layers.rain, layers.thunder, styleReady, warnings, warningsOpen]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -553,34 +534,34 @@ function App() {
       type: "raster",
       source: "rainviewer-radar",
       paint: {
-        "raster-opacity": layers.rain ? (activeTick?.kind === "radar" ? 0.58 : 0.2) : 0,
+        "raster-opacity": layers.rain ? (boundedOffset < 0 ? 0.64 : 0.16) : 0,
         "raster-fade-duration": 240,
       },
     });
-  }, [activeRadarUrl, activeTick?.kind, layers.rain, styleReady]);
+  }, [activeRadarUrl, boundedOffset, layers.rain, styleReady]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     if (map.getLayer("rain-risk-heat")) {
-      map.setLayoutProperty("rain-risk-heat", "visibility", layers.rain ? "visible" : "none");
+      map.setLayoutProperty("rain-risk-heat", "visibility", layers.rain && boundedOffset >= 0 ? "visible" : "none");
     }
     if (map.getLayer("rainviewer-radar")) {
-      map.setPaintProperty("rainviewer-radar", "raster-opacity", layers.rain ? (activeTick?.kind === "radar" ? 0.58 : 0.2) : 0);
+      map.setPaintProperty("rainviewer-radar", "raster-opacity", layers.rain ? (boundedOffset < 0 ? 0.64 : 0.16) : 0);
     }
     if (map.getLayer("thunder-risk-heat")) {
-      map.setLayoutProperty("thunder-risk-heat", "visibility", layers.thunder ? "visible" : "none");
+      map.setLayoutProperty("thunder-risk-heat", "visibility", layers.thunder && boundedOffset >= 0 ? "visible" : "none");
     }
     if (map.getLayer("thunder-risk-core")) {
-      map.setLayoutProperty("thunder-risk-core", "visibility", layers.thunder ? "visible" : "none");
+      map.setLayoutProperty("thunder-risk-core", "visibility", layers.thunder && boundedOffset >= 0 ? "visible" : "none");
     }
     for (const layer of ["smhi-warning-fill", "smhi-warning-line"]) {
       if (map.getLayer(layer)) {
         map.setLayoutProperty(layer, "visibility", warningsOpen ? "visible" : "none");
       }
     }
-  }, [activeTick?.kind, layers, warningsOpen]);
+  }, [boundedOffset, layers, warningsOpen]);
 
   function toggleLayer(layer) {
     setLayers((current) => ({ ...current, [layer]: !current[layer] }));
@@ -616,12 +597,12 @@ function App() {
     );
   }
 
-  const selectedLabel =
-    selectedTick === nowIndex
-      ? "Nu"
-      : activeTick?.kind === "forecast"
-        ? `+${Math.max(0, activeTick.forecastIndex)} h`
-        : activeTick?.label ?? "Väntar";
+  const selectedLabel = (() => {
+    if (boundedOffset === 0) return "Nu";
+    if (boundedOffset > 0) return `+${boundedOffset} h`;
+    const frame = activeRadarFrame;
+    return frame ? timeLabel(frame.time * 1000) : `${boundedOffset}`;
+  })();
 
   return (
     <main className={`app-shell ${panelCollapsed ? "panel-collapsed" : ""}`}>
@@ -670,16 +651,17 @@ function App() {
           <div className="time-axis">
             <input
               type="range"
-              min="0"
-              max={Math.max(0, timeline.length - 1)}
-              value={clampIndex(selectedTick, timeline.length)}
-              onChange={(event) => setSelectedTick(Number(event.target.value))}
+              min={-pastSteps}
+              max={futureSteps}
+              step="1"
+              value={boundedOffset}
+              onChange={(event) => setTimeOffset(Number(event.target.value))}
               aria-label="Välj tid"
             />
-            {timeline.length > 1 ? (
+            {pastSteps + futureSteps > 0 ? (
               <span
                 className="now-dot"
-                style={{ left: `${(nowIndex / Math.max(timeline.length - 1, 1)) * 100}%` }}
+                style={{ left: `${(pastSteps / Math.max(pastSteps + futureSteps, 1)) * 100}%` }}
                 title="Nu"
               />
             ) : null}
