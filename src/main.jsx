@@ -56,11 +56,22 @@ function classifyRain(precipitation = 0, probability = 0) {
 }
 
 async function fetchRadarFrames() {
-  const response = await fetch("https://api.rainviewer.com/public/weather-maps.json");
+  const response = await fetchWithTimeout("https://api.rainviewer.com/public/weather-maps.json");
   if (!response.ok) throw new Error("Kunde inte hämta radar");
   const data = await response.json();
   const frames = [...(data.radar?.past ?? []), ...(data.radar?.nowcast ?? [])];
   return { host: data.host, frames };
+}
+
+async function fetchWithTimeout(url, options = {}, timeout = 8000) {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeout);
+
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 async function fetchForecast() {
@@ -74,7 +85,7 @@ async function fetchForecast() {
     timezone: "Europe/Stockholm",
   });
 
-  const response = await fetch(`https://api.open-meteo.com/v1/forecast?${params}`);
+  const response = await fetchWithTimeout(`https://api.open-meteo.com/v1/forecast?${params}`);
   if (!response.ok) throw new Error("Kunde inte hämta prognos");
   const payload = await response.json();
   const results = Array.isArray(payload) ? payload : [payload];
@@ -93,7 +104,7 @@ async function fetchForecast() {
 }
 
 async function fetchSmhiWarnings() {
-  const response = await fetch("https://opendata-download-warnings.smhi.se/ibww/api/version/1/warning.json");
+  const response = await fetchWithTimeout("https://opendata-download-warnings.smhi.se/ibww/api/version/1/warning.json");
   if (!response.ok) throw new Error("Kunde inte hämta SMHI-varningar");
   const warnings = await response.json();
 
@@ -378,24 +389,38 @@ function App() {
     let cancelled = false;
 
     async function loadData() {
-      try {
-        setStatus("Hämtar data");
-        const [radarData, forecastData, warningFeatures] = await Promise.all([
-          fetchRadarFrames(),
-          fetchForecast(),
-          fetchSmhiWarnings(),
-        ]);
+      setStatus("Hämtar data");
+      const radarResult = fetchRadarFrames()
+        .then((value) => {
+          if (!cancelled) setRadar({ host: value.host, frames: value.frames });
+          return true;
+        })
+        .catch(() => false);
+      const forecastResult = fetchForecast()
+        .then((value) => {
+          if (!cancelled) setForecast(value);
+          return true;
+        })
+        .catch(() => false);
+      const warningsResult = fetchSmhiWarnings()
+        .then((value) => {
+          if (!cancelled) setWarnings(value);
+          return true;
+        })
+        .catch(() => false);
 
-        if (cancelled) return;
+      const [hasRadar, hasForecast, hasWarnings] = await Promise.all([radarResult, forecastResult, warningsResult]);
 
-        setRadar({ host: radarData.host, frames: radarData.frames });
-        setForecast(forecastData);
-        setWarnings(warningFeatures);
-        setUpdatedAt(new Date());
-        setStatus("Redo");
-      } catch (error) {
-        setStatus(error.message);
-      }
+      if (cancelled) return;
+
+      const failures = [
+        hasRadar ? null : "radar",
+        hasForecast ? null : "prognos",
+        hasWarnings ? null : "SMHI",
+      ].filter(Boolean);
+
+      setUpdatedAt(new Date());
+      setStatus(failures.length ? `${failures.join(", ")} saknas` : "Redo");
     }
 
     loadData();
