@@ -7,7 +7,6 @@ import {
   ChevronDown,
   CloudRain,
   Crosshair,
-  LoaderCircle,
   MapPin,
   Zap,
 } from "lucide-react";
@@ -168,21 +167,63 @@ function buildRiskCollection(forecast, index, kind) {
   };
 }
 
-function getMaxRisk(forecast, kind) {
+function nearestForecastPoint(forecast, location) {
   if (!forecast.points.length) return 0;
-  return Math.max(
-    0,
-    ...forecast.points.flatMap((point) =>
-      forecast.times.map((_, index) => {
-        const precipitation = Number(point.precipitation[index] ?? 0);
-        const probability = Number(point.probability[index] ?? 0);
-        const cape = Number(point.cape[index] ?? 0);
-        return kind === "rain"
-          ? Math.round(classifyRain(precipitation, probability).score)
-          : Math.round(classifyThunder(cape).score);
-      }),
-    ),
-  );
+  return forecast.points.reduce((nearest, point) => {
+    const nearestDistance = Math.hypot(nearest.lat - location.lat, nearest.lon - location.lon);
+    const pointDistance = Math.hypot(point.lat - location.lat, point.lon - location.lon);
+    return pointDistance < nearestDistance ? point : nearest;
+  }, forecast.points[0]);
+}
+
+function getLocalRisk(forecast, index, location) {
+  const point = nearestForecastPoint(forecast, location);
+  if (!point) return { rain: 0, thunder: 0 };
+  const hourIndex = clampIndex(index, forecast.times.length);
+  const precipitation = Number(point.precipitation[hourIndex] ?? 0);
+  const probability = Number(point.probability[hourIndex] ?? 0);
+  const cape = Number(point.cape[hourIndex] ?? 0);
+
+  return {
+    rain: Math.round(classifyRain(precipitation, probability).score),
+    thunder: Math.round(classifyThunder(cape).score),
+  };
+}
+
+function getMapCenter(map) {
+  const center = map?.getCenter?.();
+  return center ? { lat: center.lat, lon: center.lng } : { lat: SWEDEN_CENTER[1], lon: SWEDEN_CENTER[0] };
+}
+
+function getSmhiUrl(warning) {
+  const area = warning?.areaName ? `?query=${encodeURIComponent(warning.areaName)}` : "";
+  return `https://www.smhi.se/vader/varningar-och-risker/varningar-och-meddelanden${area}`;
+}
+
+function statusText(status) {
+  if (status === "Redo") return null;
+  return status;
+}
+
+function riskTone(score) {
+  if (score >= 70) return "high";
+  if (score >= 35) return "medium";
+  if (score >= 12) return "low";
+  return "quiet";
+}
+
+function rainSummary(score) {
+  if (score >= 70) return "hög";
+  if (score >= 35) return "måttlig";
+  if (score >= 12) return "låg";
+  return "lugn";
+}
+
+function thunderSummary(score) {
+  if (score >= 70) return "hög";
+  if (score >= 35) return "måttlig";
+  if (score >= 12) return "låg";
+  return "lugn";
 }
 
 function warningSummaries(features) {
@@ -195,7 +236,42 @@ function warningSummaries(features) {
       seen.add(key);
       return true;
     })
-    .slice(0, 3);
+    .slice(0, 4);
+}
+
+function WarningDisclosure({ warnings }) {
+  const summaries = warningSummaries(warnings);
+
+  return (
+    <details className="warning-disclosure">
+      <summary>
+        <AlertTriangle size={16} />
+        <span>{warnings.length} varningar</span>
+        <ChevronDown size={15} />
+      </summary>
+      <div className="warning-popover">
+        {summaries.length ? (
+          summaries.map((warning) => (
+            <a
+              href={getSmhiUrl(warning)}
+              key={`${warning.id}-${warning.areaName}`}
+              rel="noreferrer"
+              target="_blank"
+            >
+              <strong>{warning.level}</strong>
+              <span>{warning.event}</span>
+              <em>{warning.areaName}</em>
+            </a>
+          ))
+        ) : (
+          <span className="warning-empty">Inga aktiva SMHI-varningar</span>
+        )}
+        <a className="smhi-link" href="https://www.smhi.se/vader/varningar-och-risker/varningar-och-meddelanden" rel="noreferrer" target="_blank">
+          Läs mer hos SMHI
+        </a>
+      </div>
+    </details>
+  );
 }
 
 function App() {
@@ -210,6 +286,11 @@ function App() {
   const [selectedTick, setSelectedTick] = useState(0);
   const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [updatedAt, setUpdatedAt] = useState(null);
+  const [localTarget, setLocalTarget] = useState({
+    label: "Kartans mitt",
+    lat: SWEDEN_CENTER[1],
+    lon: SWEDEN_CENTER[0],
+  });
 
   const timeline = useMemo(() => {
     const radarTicks = radar.frames.map((frame) => ({
@@ -256,13 +337,9 @@ function App() {
     return `${radar.host}${activeRadarFrame.path}/256/{z}/{x}/{y}/4/1_1.png`;
   }, [radar.host, activeRadarFrame]);
 
-  const summary = useMemo(
-    () => ({
-      rain: getMaxRisk(forecast, "rain"),
-      thunder: getMaxRisk(forecast, "thunder"),
-      warnings: warningSummaries(warnings),
-    }),
-    [forecast, warnings],
+  const localRisk = useMemo(
+    () => getLocalRisk(forecast, activeForecastIndex, localTarget),
+    [activeForecastIndex, forecast, localTarget],
   );
 
   useEffect(() => {
@@ -285,6 +362,11 @@ function App() {
     map.on("load", () => {
       setStyleReady(true);
       setStatus("Redo");
+    });
+    map.on("moveend", () => {
+      setLocalTarget((current) =>
+        current.label === "Min plats" ? current : { label: "Kartans mitt", ...getMapCenter(map) },
+      );
     });
     map.on("error", () => setStatus("Kartan kunde inte laddas"));
 
@@ -416,7 +498,7 @@ function App() {
         type: "fill",
         source: "smhi-warnings",
         paint: {
-          "fill-color": warningColorExpression(0.2),
+          "fill-color": warningColorExpression(0.11),
           "fill-opacity": 1,
         },
       });
@@ -425,8 +507,8 @@ function App() {
         type: "line",
         source: "smhi-warnings",
         paint: {
-          "line-color": warningColorExpression(0.86),
-          "line-width": 1.15,
+          "line-color": warningColorExpression(0.72),
+          "line-width": 0.95,
         },
       });
     }
@@ -491,6 +573,11 @@ function App() {
           zoom: 7,
           duration: 900,
         });
+        setLocalTarget({
+          label: "Min plats",
+          lat: position.coords.latitude,
+          lon: position.coords.longitude,
+        });
         setStatus("Redo");
       },
       () => setStatus("Kunde inte hämta position"),
@@ -514,43 +601,23 @@ function App() {
           <Zap size={17} />
           <span>Radar</span>
         </div>
-        <div className="status-pill">
-          {status === "Redo" ? <AlertTriangle size={15} /> : <LoaderCircle className="spin" size={15} />}
-          <span>{status}</span>
-        </div>
+        {statusText(status) ? <span className="status-text">{statusText(status)}</span> : null}
       </section>
 
-      <section className="risk-panel" aria-label="Beredskap">
-        <div className="gauges">
-          <div className="gauge rain">
-            <span>Regn</span>
-            <strong>{summary.rain}%</strong>
-          </div>
-          <div className="gauge thunder">
-            <span>Åska</span>
-            <strong>{summary.thunder}%</strong>
-          </div>
+      <section className="signal-strip" aria-label="Lokal beredskap">
+        <div className="local-risks" title={localTarget.label}>
+          <span className={`risk-chip ${riskTone(localRisk.rain)}`}>
+            <CloudRain size={15} />
+            <strong>{localRisk.rain}%</strong>
+            <em>{rainSummary(localRisk.rain)}</em>
+          </span>
+          <span className={`risk-chip ${riskTone(localRisk.thunder)}`}>
+            <Zap size={15} />
+            <strong>{localRisk.thunder}%</strong>
+            <em>{thunderSummary(localRisk.thunder)}</em>
+          </span>
         </div>
-
-        <div className="warning-list">
-          <div className="warning-head">
-            <AlertTriangle size={16} />
-            <span>{warnings.length} SMHI-varningar</span>
-          </div>
-          {summary.warnings.length ? (
-            summary.warnings.map((warning) => (
-              <div className="warning-item" key={`${warning.id}-${warning.areaName}`}>
-                <strong>{warning.level}</strong>
-                <span>{warning.event}</span>
-                <em>{warning.areaName}</em>
-              </div>
-            ))
-          ) : (
-            <div className="warning-item quiet">
-              <span>Inga aktiva varningar</span>
-            </div>
-          )}
-        </div>
+        <WarningDisclosure warnings={warnings} />
       </section>
 
       <section className={`panel panel-bottom ${panelCollapsed ? "collapsed" : ""}`}>
