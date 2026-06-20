@@ -234,11 +234,11 @@ function warningSummaries(features) {
     .slice(0, 4);
 }
 
-function WarningDisclosure({ warnings }) {
+function WarningDisclosure({ isOpen, onToggle, warnings }) {
   const summaries = warningSummaries(warnings);
 
   return (
-    <details className="warning-disclosure">
+    <details className="warning-disclosure" onToggle={(event) => onToggle(event.currentTarget.open)} open={isOpen}>
       <summary>
         <AlertTriangle size={16} />
         <span>{warnings.length} varningar</span>
@@ -273,6 +273,7 @@ function App() {
   const [forecast, setForecast] = useState({ times: [], points: [] });
   const [warnings, setWarnings] = useState([]);
   const [layers, setLayers] = useState({ rain: true, thunder: true });
+  const [warningsOpen, setWarningsOpen] = useState(false);
   const [selectedTick, setSelectedTick] = useState(0);
   const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [updatedAt, setUpdatedAt] = useState(null);
@@ -477,6 +478,29 @@ function App() {
           ],
         },
       });
+      map.addLayer({
+        id: "thunder-risk-core",
+        type: "circle",
+        source: "thunder-risk",
+        filter: [">=", ["get", "score"], 25],
+        paint: {
+          "circle-color": [
+            "interpolate",
+            ["linear"],
+            ["get", "score"],
+            25,
+            "#ffcf33",
+            55,
+            "#ff7a1a",
+            80,
+            "#d9291c",
+          ],
+          "circle-opacity": ["interpolate", ["linear"], ["get", "score"], 25, 0.35, 80, 0.82],
+          "circle-radius": ["interpolate", ["linear"], ["zoom"], 3, 4, 6, 8, 9, 14],
+          "circle-stroke-color": "rgba(255,255,255,0.84)",
+          "circle-stroke-width": 1,
+        },
+      });
     }
 
     if (map.getSource("smhi-warnings")) {
@@ -487,6 +511,9 @@ function App() {
         id: "smhi-warning-fill",
         type: "fill",
         source: "smhi-warnings",
+        layout: {
+          visibility: warningsOpen ? "visible" : "none",
+        },
         paint: {
           "fill-color": warningColorExpression(0.11),
           "fill-opacity": 1,
@@ -496,13 +523,16 @@ function App() {
         id: "smhi-warning-line",
         type: "line",
         source: "smhi-warnings",
+        layout: {
+          visibility: warningsOpen ? "visible" : "none",
+        },
         paint: {
           "line-color": warningColorExpression(0.72),
           "line-width": 0.95,
         },
       });
     }
-  }, [activeForecastIndex, forecast, styleReady, warnings]);
+  }, [activeForecastIndex, forecast, styleReady, warnings, warningsOpen]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -542,7 +572,15 @@ function App() {
     if (map.getLayer("thunder-risk-heat")) {
       map.setLayoutProperty("thunder-risk-heat", "visibility", layers.thunder ? "visible" : "none");
     }
-  }, [activeTick?.kind, layers]);
+    if (map.getLayer("thunder-risk-core")) {
+      map.setLayoutProperty("thunder-risk-core", "visibility", layers.thunder ? "visible" : "none");
+    }
+    for (const layer of ["smhi-warning-fill", "smhi-warning-line"]) {
+      if (map.getLayer(layer)) {
+        map.setLayoutProperty(layer, "visibility", warningsOpen ? "visible" : "none");
+      }
+    }
+  }, [activeTick?.kind, layers, warningsOpen]);
 
   function toggleLayer(layer) {
     setLayers((current) => ({ ...current, [layer]: !current[layer] }));
@@ -610,7 +648,7 @@ function App() {
             <em>{thunderSummary(localRisk.thunder)}</em>
           </span>
         </div>
-        <WarningDisclosure warnings={warnings} />
+        <WarningDisclosure isOpen={warningsOpen} onToggle={setWarningsOpen} warnings={warnings} />
       </section>
 
       <section className={`panel panel-bottom ${panelCollapsed ? "collapsed" : ""}`}>
