@@ -22,6 +22,7 @@ const EMPTY_FEATURE_COLLECTION = {
   type: "FeatureCollection",
   features: [],
 };
+const WARNINGS_CACHE_KEY = "radar.smhiWarnings.v1";
 
 const FORECAST_GRID = [
   55.0, 56.0, 57.0, 58.0, 59.0, 60.0, 61.0, 62.0, 63.0, 64.0, 65.0, 66.0, 67.0, 68.0,
@@ -104,9 +105,25 @@ async function fetchForecast() {
 }
 
 async function fetchSmhiWarnings() {
-  const response = await fetchWithTimeout("https://opendata-download-warnings.smhi.se/ibww/api/version/1/warning.json");
-  if (!response.ok) throw new Error("Kunde inte hämta SMHI-varningar");
-  const warnings = await response.json();
+  const isLocalhost = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+  const endpoints = [
+    ...(isLocalhost ? [] : ["/api/smhi-warnings"]),
+    "https://opendata-download-warnings.smhi.se/ibww/api/version/1/warning.json",
+  ];
+  let warnings = null;
+
+  for (const endpoint of endpoints) {
+    try {
+      const response = await fetchWithTimeout(endpoint, {}, 20000);
+      if (!response.ok) continue;
+      warnings = await response.json();
+      break;
+    } catch {
+      // Try the next endpoint before reporting the warning source as unavailable.
+    }
+  }
+
+  if (!warnings) throw new Error("Kunde inte hämta SMHI-varningar");
 
   return warnings.flatMap((warning) =>
     (warning.warningAreas ?? [])
@@ -124,6 +141,31 @@ async function fetchSmhiWarnings() {
         },
       })),
   );
+}
+
+function readCachedWarnings() {
+  try {
+    const cached = window.localStorage.getItem(WARNINGS_CACHE_KEY);
+    if (!cached) return [];
+    const parsed = JSON.parse(cached);
+    return Array.isArray(parsed?.features) ? parsed.features : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedWarnings(features) {
+  try {
+    window.localStorage.setItem(
+      WARNINGS_CACHE_KEY,
+      JSON.stringify({
+        cachedAt: new Date().toISOString(),
+        features,
+      }),
+    );
+  } catch {
+    // Cache is optional; private browsing or blocked storage should not affect the app.
+  }
 }
 
 function warningColorExpression(alpha = 0.32) {
@@ -273,25 +315,34 @@ function warningSummaries(features) {
     .slice(0, 4);
 }
 
-function WarningDisclosure({ isOpen, onToggle, warnings }) {
+function WarningDisclosure({ isOpen, onToggle, status, warnings }) {
   const summaries = warningSummaries(warnings);
+  const isUnavailable = status === "error";
+  const summaryText = isUnavailable && !warnings.length ? "SMHI saknas" : `${warnings.length} varningar`;
 
   return (
     <details className="warning-disclosure" onToggle={(event) => onToggle(event.currentTarget.open)} open={isOpen}>
       <summary>
         <AlertTriangle size={16} />
-        <span>{warnings.length} varningar</span>
+        <span>{summaryText}</span>
         <ChevronDown size={15} />
       </summary>
       <div className="warning-popover">
         {summaries.length ? (
-          summaries.map((warning) => (
-            <div className="warning-row" key={`${warning.id}-${warning.areaName}`}>
-              <strong>{warning.level}</strong>
-              <span>{warning.event}</span>
-              <em>{warning.areaName}</em>
-            </div>
-          ))
+          <>
+            {summaries.map((warning) => (
+              <div className="warning-row" key={`${warning.id}-${warning.areaName}`}>
+                <strong>{warning.level}</strong>
+                <span>{warning.event}</span>
+                <em>{warning.areaName}</em>
+              </div>
+            ))}
+            {isUnavailable ? (
+              <span className="warning-empty">Senaste kända varningar visas. SMHI svarar inte just nu.</span>
+            ) : null}
+          </>
+        ) : isUnavailable ? (
+          <span className="warning-empty">SMHI-varningar kunde inte hämtas just nu</span>
         ) : (
           <span className="warning-empty">Inga aktiva SMHI-varningar</span>
         )}
@@ -310,7 +361,8 @@ function App() {
   const [styleReady, setStyleReady] = useState(false);
   const [radar, setRadar] = useState({ host: "", frames: [] });
   const [forecast, setForecast] = useState({ times: [], points: [] });
-  const [warnings, setWarnings] = useState([]);
+  const [warnings, setWarnings] = useState(() => readCachedWarnings());
+  const [warningsStatus, setWarningsStatus] = useState(() => (readCachedWarnings().length ? "stale" : "loading"));
   const [layers, setLayers] = useState({ rain: true, thunder: true });
   const [warningsOpen, setWarningsOpen] = useState(false);
   const [timeOffset, setTimeOffset] = useState(0);
@@ -390,6 +442,7 @@ function App() {
 
     async function loadData() {
       setStatus("Hämtar data");
+      setWarningsStatus((current) => (current === "ready" ? current : "loading"));
       const radarResult = fetchRadarFrames()
         .then((value) => {
           if (!cancelled) setRadar({ host: value.host, frames: value.frames });
@@ -404,10 +457,17 @@ function App() {
         .catch(() => false);
       const warningsResult = fetchSmhiWarnings()
         .then((value) => {
-          if (!cancelled) setWarnings(value);
+          if (!cancelled) {
+            setWarnings(value);
+            writeCachedWarnings(value);
+            setWarningsStatus("ready");
+          }
           return true;
         })
-        .catch(() => false);
+        .catch(() => {
+          if (!cancelled) setWarningsStatus("error");
+          return false;
+        });
 
       const [hasRadar, hasForecast, hasWarnings] = await Promise.all([radarResult, forecastResult, warningsResult]);
 
@@ -661,7 +721,12 @@ function App() {
             <em>{thunderSummary(localRisk.thunder)}</em>
           </span>
         </div>
-        <WarningDisclosure isOpen={warningsOpen} onToggle={setWarningsOpen} warnings={warnings} />
+        <WarningDisclosure
+          isOpen={warningsOpen}
+          onToggle={setWarningsOpen}
+          status={warningsStatus}
+          warnings={warnings}
+        />
       </section>
 
       <section className={`panel panel-bottom ${panelCollapsed ? "collapsed" : ""}`}>
