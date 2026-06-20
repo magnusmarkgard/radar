@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Radar">
+  <rect width="64" height="64" rx="14" fill="#f7f8f5"/>
+  <circle cx="32" cy="36" r="18" fill="none" stroke="#161817" stroke-width="4"/>
+  <path d="M32 36 49 25" fill="none" stroke="#161817" stroke-width="4" stroke-linecap="round"/>
+  <path d="M25 6 13 33h15l-5 25 27-35H34l7-17H25Z" fill="#161817"/>
+  <path d="M32 51a15 15 0 0 0 14-10" fill="none" stroke="#161817" stroke-width="4" stroke-linecap="round" opacity=".22"/>
+</svg>
